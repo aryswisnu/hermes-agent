@@ -177,6 +177,49 @@ def test_one_targets_setup_failure_keeps_the_others_combined_reply(tmp_path, mon
     assert "disk full" in ack["fan_out"][1]["error"] and not ack["fan_out"][0].get("error")
 
 
+def test_a_joint_runner_that_cannot_be_prepared_still_says_what_was_sent(tmp_path, monkeypatch):
+    """The local teammate already holds its request; the peer's own runner would have sent the other."""
+    home = _managed_home(tmp_path, peers=("spark",))
+    authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")
+    calls = _capture_spawn(monkeypatch)
+    payloads = tmp_path / "dm"
+    payloads.mkdir(mode=0o700)
+    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: payloads)
+
+    def mkstemp(*_args, **_kwargs):
+        raise PermissionError("read-only temp directory")
+
+    monkeypatch.setattr(coordination, "tempfile", SimpleNamespace(mkstemp=mkstemp))
+    ack = json.loads(message_agent_tool("spark/analyst, researcher", "status?", agent=_FakeAgent(home)))
+
+    peer, local = ack["fan_out"]
+    assert "read-only temp directory" in ack["notification_error"] and calls == []
+    assert local["status"] == "queued" and "error" not in local and len(authority.calls) == 1
+    assert peer["status"] == "failed" and "NOT sent" in peer["error"]
+    # The peer's text goes with its runner. The admitted request keeps its own, beside its pinned intent.
+    [kept] = payloads.glob("*.txt")
+    assert os.path.exists(bot_mode_dm._live_intent_file(kept))
+
+
+def test_failed_fan_out_write_leaves_neither_a_partial_spec_nor_a_false_admission(tmp_path, monkeypatch):
+    home = _managed_home(tmp_path, peers=("spark", "edge"))
+    calls = _capture_spawn(monkeypatch)
+    payloads = tmp_path / "dm"
+    payloads.mkdir(mode=0o700)
+    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: payloads)
+
+    def partial_write(_entries, stream):
+        stream.write("[")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(coordination, "json", SimpleNamespace(loads=json.loads, dumps=json.dumps, dump=partial_write))
+    result = json.loads(message_agent_tool("spark/analyst, edge/reviewer", "status?", agent=_FakeAgent(home)))
+
+    assert "disk full" in result["notification_error"] and not calls
+    assert all(ack["status"] == "failed" and "NOT sent" in ack["error"] for ack in result["fan_out"])
+    assert (result["status"], list(payloads.iterdir())) == ("failed", [])
+
+
 def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
     from types import SimpleNamespace
 

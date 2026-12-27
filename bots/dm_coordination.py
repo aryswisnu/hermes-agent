@@ -95,8 +95,11 @@ def fan_out(targets: list[str], content: str, sender: Any, *, expects_reply: boo
         for ack in acks:
             if any(entry["delivery_id"] == ack.get("delivery_id") and entry["dm_file"] for entry in collected):
                 ack.update(status="failed", error="NOT sent: the fan-out runner did not start")
-        return json.dumps({"status": "queued", "fan_out": acks, "notification_error": started["error"],
-                           "detail": "The replies will NOT wake you. Do not resend to entries without an error."})
+        admitted = any(not ack.get("error") for ack in acks)
+        return json.dumps({"status": "queued" if admitted else "failed", "fan_out": acks,
+                           "notification_error": started["error"],
+                           "detail": ("The replies will NOT wake you. Do not resend to entries without an error."
+                                      if admitted else "Nothing was sent.")})
     detail = (f"One combined completion carries every reply (or why not) once all {len(collected)} settle "
               "or hit their bound — do NOT wait, poll or resend; finish your turn.")
     if started.get("reply_delivery") == "poll":
@@ -112,17 +115,26 @@ def _start_combined(collected: list[dict], sender: Any) -> dict:
     )
     from tools.results import DEFAULT_TURN_BUDGET_CHARS  # health: allow PLC0415 -- the runner half of this module is stdlib only
 
-    fd, spec = tempfile.mkstemp(prefix="fanout-", suffix=".json", dir=_dm_dir(), text=True)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump([{**{k: entry[k] for k in ("command", "label", "delivery_id")},
-                    "output": _runner_output(entry["command"])} for entry in collected], stream)
-    argv = [sys.executable, runner_script(), "--fan-out", spec]
-    if sys.platform == "win32":
-        argv = [part.replace("\\", "/") for part in argv]  # Git Bash runs the tracked command (see _delivery_command)
-    started = json.loads(_spawn_delivery(shlex.join(argv), f"{len(collected)} teammates", dm_file=spec,
-                                         task_id=sender.task_id, agent=sender.agent,
-                                         completion_chars=min(REPLY_COMPLETION_CHARS * len(collected),
-                                                              DEFAULT_TURN_BUDGET_CHARS)))
+    spec = None
+    try:
+        fd, spec = tempfile.mkstemp(prefix="fanout-", suffix=".json", dir=_dm_dir(), text=True)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump([{**{k: entry[k] for k in ("command", "label", "delivery_id")},
+                        "output": _runner_output(entry["command"])} for entry in collected], stream)
+    except OSError as exc:
+        # A full disk, say. It must not escape: the acks of requests already admitted would go with it.
+        if spec is not None:
+            _unlink_dm_file(spec)
+        logger.error("message_agent fan-out runner could not be prepared: %s", exc)
+        started = {"error": f"The fan-out runner could not be started: {exc}"}
+    else:
+        argv = [sys.executable, runner_script(), "--fan-out", spec]
+        if sys.platform == "win32":
+            argv = [part.replace("\\", "/") for part in argv]  # Git Bash runs the tracked command (see _delivery_command)
+        started = json.loads(_spawn_delivery(shlex.join(argv), f"{len(collected)} teammates", dm_file=spec,
+                                             task_id=sender.task_id, agent=sender.agent,
+                                             completion_chars=min(REPLY_COMPLETION_CHARS * len(collected),
+                                                                  DEFAULT_TURN_BUDGET_CHARS)))
     if started.get("error"):
         for entry in collected:
             if entry["dm_file"]:

@@ -241,6 +241,14 @@ def _tool_labels(name: str, args: dict) -> list[dict] | None:
     return [label.as_payload() for label in tool_labels_for_call(name, args)] or None
 
 
+def _teammate_session_lifecycle(session: dict | None, name: str, args: dict) -> bool:
+    """Keep the new-chat action available without enabling ordinary DM progress."""
+    if name != "message_agent" or not isinstance(args, dict) or args.get("cancel"):
+        return False
+    title = args.get("new_session")
+    return isinstance(title, str) and bool(title.strip()) and (session or {}).get("source") == "desktop"
+
+
 def _connector_tool_lifecycle(name: str, args: dict) -> bool:
     from tools.connectors import is_connector_name
 
@@ -299,7 +307,7 @@ def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
         # flush) must not attach to a provider that reuses the same call id.
         session.setdefault("tool_result_metadata", {}).pop(tool_call_id, None)
     if (_tool_progress_enabled(sid) or _tool_lifecycle_required_for_ui(name)
-            or _connector_tool_lifecycle(name, args)):
+            or _teammate_session_lifecycle(session, name, args) or _connector_tool_lifecycle(name, args)):
         payload: dict[str, object] = {"tool_id": tool_call_id, "name": name, "context": _tool_ctx(name, args)}
         if (labels := _tool_labels(name, args)) is not None:
             payload["labels"] = labels
@@ -372,7 +380,8 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
             _cache_todo_state(session, todo_state)
     from agent.display import is_neutral_failure
     if (_tool_progress_enabled(sid) or payload.get("inline_diff") or _tool_lifecycle_required_for_ui(name)
-            or is_todo_tool_name(name) or _connector_tool_lifecycle(name, args)
+            or is_todo_tool_name(name) or _teammate_session_lifecycle(session, name, args)
+            or _connector_tool_lifecycle(name, args)
             or (_tool_result_needs_user(result) and not is_neutral_failure(name, result))):
         _emit_tool_lifecycle("tool.complete", sid, name, args, payload)
     # Task state is application data, not tool-progress chrome: a dedicated full-snapshot event lets

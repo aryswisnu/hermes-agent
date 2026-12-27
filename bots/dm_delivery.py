@@ -216,9 +216,22 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
                     "to them: put your reply in it instead of messaging them. Do not retry.")
     # Local teammates are admitted through the profile authority; the argv only names the
     # profile for the runner's home lookup and is never executed.
-    return _start_delivery([_hermes_cli(), "-p", resolved], content, f"@{_handle(resolved, roster)}",
-                           stdin_file=False, profile_home=roster_homes[resolved], author=author,
-                           new_session=sender.new_session, **delivery)
+    ack = _start_delivery([_hermes_cli(), "-p", resolved], content, f"@{_handle(resolved, roster)}",
+                          stdin_file=False, profile_home=roster_homes[resolved], author=author,
+                          new_session=sender.new_session, **delivery)
+    return _with_session_link(ack, resolved, sender) if sender.new_session else ack
+
+
+def _with_session_link(ack: str, profile: str, sender: Sender) -> str:
+    """Name both chats of an admitted ``new_session`` hand-off, so Desktop can open the new one from
+    the sender's. Profiles are folder ids: a display handle does not identify one (@hermes can be
+    ``default``). All or nothing: a hand-off that was not admitted, or with either chat unknown, stays
+    a plain ack. The sender's own display data; the teammate and the runner never get it."""
+    result = json.loads(ack)
+    source = getattr(sender.agent, "session_id", None)
+    if result.get("status") not in ("queued", "claimed", "settled") or not result.get("session_id") or not source:
+        return ack
+    return json.dumps({**result, "session_profile": profile, "source_profile": sender.me, "source_session_id": source})
 
 
 _NEW_SESSION_LOCAL_ONLY = ("new_session works only for a teammate on this install: an agent on another machine or a "

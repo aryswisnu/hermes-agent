@@ -19,7 +19,7 @@
 import { backendScopeKey, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
-import { ambientOwnerConnectionId, setSessionOwnerResolver } from '@/api/client'
+import { setSessionOwnerResolver } from '@/api/client'
 import { routeSessionId } from '@/app/routes'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { ClientSessionState } from '@/app/types'
@@ -48,7 +48,6 @@ import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
-import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
@@ -93,6 +92,7 @@ import {
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
 import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
+import { openBindingMatches } from './session-open-binding'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
   isSessionOwnerRoute,
@@ -1804,29 +1804,10 @@ export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionPro
     return true
   }
 
-  let current = tile
-    ? (tile.ownerRoute ?? runtimeSessionOwner(tile.runtimeId))
-    : runtimeSessionOwner($activeSessionId.get())
+  const runtime = tile ? tile.runtimeId : $activeSessionId.get()
+  const current = tile?.ownerRoute ?? runtimeSessionOwner(runtime) ?? getSessionOwnerHint(storedSessionId)
 
-  current ??= getSessionOwnerHint(storedSessionId)
-
-  if (!isSessionOwnerRoute(current)) {
-    const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, storedSessionId))
-    const owners = new Set(rows.map(row => JSON.stringify([row.connection_id || '', normalizeProfileKey(row.profile)])))
-
-    if (owners.size === 1) {
-      current = knownSessionOwner(rows, storedSessionId) ?? current
-    }
-  }
-
-  // A bare profile follows the primary's profile door, never a newly selected
-  // remote. Keep the native local fallback for profiles without a registry id.
-  const connectionId =
-    typeof current === 'string'
-      ? (primaryConnectionForProfile(current) ?? (ambientOwnerConnectionId() === 'local' ? 'local' : undefined))
-      : current?.connectionId
-
-  return connectionId === owner.connectionId && ownerProfileKey(current) === normalizeProfileKey(owner.profile)
+  return openBindingMatches(storedSessionId, owner, current, runtime ? $sessionStates.get()[runtime] : undefined)
 }
 
 export function setSessionTileWorkspaceScope(storedSessionId: string, scope: SessionTileWorkspaceScope): boolean {

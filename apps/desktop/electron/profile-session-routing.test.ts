@@ -1286,6 +1286,24 @@ test('registry sources: a dead gateway contributes nothing instead of breaking t
   )
 })
 
+test('a folded same-id chat from another connection leaves an ambiguity flag, not a second row', () => {
+  const row = { id: 'same', profile: 'qa', connection_id: 'a' }
+  const twin = { ...row, connection_id: 'b' }
+
+  for (const [first, second] of [[row, twin], [twin, row]]) {
+    const merged = [first]
+    const totals = { qa: 1 }
+    assert.equal(spliceRegistrySessionRows(merged, [second], totals).added, 0)
+    assert.deepEqual(merged, [{ ...first, _connection_conflict: true }])
+    assert.equal(totals.qa, 1)
+  }
+
+  const duplicate = [{ ...row }]
+  spliceRegistrySessionRows(duplicate, [{ ...row }], { qa: 1 })
+  assert.deepEqual(duplicate, [row])
+  assert.equal('_connection_conflict' in row, false)
+})
+
 test('splice: registry rows dedupe by id and extend per-profile totals', () => {
   const merged: unknown[] = [
     { id: 'local-1', profile: 'default', last_active: 100 },

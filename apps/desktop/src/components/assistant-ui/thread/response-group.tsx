@@ -12,6 +12,7 @@ import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 import { contentHasVisibleText, messageContentText } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
+import { type TeammateSession, teammateSessions, TeammateSessions } from './teammate-sessions'
 import { threadMessageIndex } from './thread-message-index'
 import {
   finiteSeconds,
@@ -82,6 +83,7 @@ interface ResponseRow {
   id: string
   role: string
   hasText: boolean
+  teammates?: TeammateSession[]
   rows: number[]
   /** A self-improvement review notice (SystemMessage's `review:` row). */
   review?: boolean
@@ -95,6 +97,7 @@ interface ResponseSection {
   key: string
   ids: string[]
   assistantIds: string[]
+  teammates?: TeammateSession[]
   /** The durable rows the section's messages stand for. */
   rows: number[]
   response: boolean
@@ -183,6 +186,7 @@ export const ResponseMessages = memo(
                   id,
                   role: responseMessageRole(message),
                   hasText: contentHasVisibleText(message.content),
+                  teammates: message.role === 'assistant' ? teammateSessions(message.content) : undefined,
                   rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
                   ...(message.role === 'system' &&
                     REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
@@ -230,6 +234,11 @@ export const ResponseMessages = memo(
         section.ids.push(row.id)
         section.rows.push(...row.rows)
 
+        if (row.teammates) {
+          section.teammates ??= []
+          section.teammates.push(...row.teammates)
+        }
+
         if (row.role === 'assistant' && row.hasText) {
           section.assistantIds.push(row.id)
         }
@@ -260,6 +269,7 @@ export const ResponseMessages = memo(
                 </ImageBubbleContext>
               ))}
             </TurnWorkSection>
+            {section.teammates && <TeammateSessions sessions={section.teammates} />}
           </ResponseMessageIds.Provider>
         ) : section.review && section.ids.length > 1 ? (
           <ReviewNoteGroup components={components} ids={section.ids} key={section.key} />

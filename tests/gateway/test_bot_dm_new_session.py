@@ -57,6 +57,43 @@ async def test_a_new_session_dm_runs_in_its_own_visible_chat_and_replies(headles
 
 
 @pytest.mark.asyncio
+async def test_the_senders_ack_names_the_chat_the_owner_really_opened(headless, tmp_path, monkeypatch):
+    """Both halves together. Desktop opens the new chat from this ack alone and accepts only ids of
+    these shapes, so a drift on either side would take the link away without a failure anywhere."""
+    import asyncio
+    import json
+    import re
+
+    from bots import live_delivery as live
+    from gateway.run_turn_progress import _tool_complete_payload
+    from gateway.session_bot import deliver
+    from tests.tools.test_bot_mode_dm import _FakeAgent
+    from tools.message_agent_tool import message_agent_tool
+
+    loop, owner = asyncio.get_running_loop(), _local_owner(headless.authority)
+    monkeypatch.setattr(live, 'find_canonical_live_owner', lambda home: dict(
+        profile_home=str(home), session_id='', canonical=True, lease_id='fixture', live_session_id=''))
+    monkeypatch.setattr(live, 'authority_delivery', lambda _home, params: asyncio.run_coroutine_threadsafe(
+        deliver(owner, params), loop).result(10))
+    sender = tmp_path / 'profiles' / 'researcher'
+    sender.mkdir(parents=True)
+    (sender / 'profile.yaml').write_text('ui_meta:\n  hermes-bots:\n    shape: cloud\n', encoding='utf-8')
+    args = dict(target='hermes', message='please handle it', new_session='Release review', expects_reply=False)
+
+    raw = await asyncio.to_thread(
+        message_agent_tool, **args, agent=_FakeAgent(sender, title='Planning', platform='desktop'))
+
+    ack = json.loads(raw)
+    assert (ack['session_profile'], ack['source_profile'], ack['source_session_id']) == ('default', 'researcher', 'sess-1')
+    opened = session_row(headless.authority.persistence, ack['session_id'])
+    assert opened['title'] == ack['session_title'] == 'Release review' and not opened['hidden']
+    assert re.fullmatch('local-[0-9a-f]{64}', ack['session_id']) and re.fullmatch('[0-9a-f]{64}', ack['delivery_id'])
+    # The gateway's own viewer event carries it whole, as a call that worked.
+    event = _tool_complete_payload('call-1', 'message_agent', args, raw)
+    assert (event['result'], event['is_error'], event['args']['new_session']) == (raw, False, 'Release review')
+
+
+@pytest.mark.asyncio
 async def test_a_replay_of_the_same_delivery_reaches_the_same_session_once(headless):
     db = headless.authority.persistence
     first = await _send(headless, 'b', new_session='Release review')

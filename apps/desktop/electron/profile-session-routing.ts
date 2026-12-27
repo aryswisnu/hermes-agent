@@ -745,28 +745,33 @@ export async function fetchRegistrySessionRows(
   return rows
 }
 
-/** Splice registry-gateway rows into an already-merged unified list: dedupe by
- *  profile + session id (a v1 remote-override splice may already carry a row), keep the
- *  recency sort, and extend the per-profile totals so truncation flags stay
- *  honest. Mutates and returns `merged`/`profileTotals` the way the v1 splice
- *  does. */
+/** Merge registry rows by profile and id without double-counting overrides.
+ * Preserve conflicting ownership for actions that use bare-id read markers. */
 export function spliceRegistrySessionRows(
   merged: unknown[],
   registryRows: unknown[],
   profileTotals: Record<string, number>
 ): { added: number } {
-  const seen = new Set(merged.map(profileSessionId).filter((id): id is string => id !== null))
+  const seen = new Map(merged.map((row, index) => [profileSessionId(row), index]))
   let added = 0
 
   for (const row of registryRows) {
     const id = profileSessionId(row)
+    const index = id ? seen.get(id) : undefined
 
-    if (id && seen.has(id)) {
+    if (index !== undefined) {
+      const prior = merged[index]
+      const conflict = connectionProfileSessionId(prior) !== connectionProfileSessionId(row)
+
+      if (conflict && prior && typeof prior === 'object') {
+        merged[index] = { ...prior, _connection_conflict: true }
+      }
+
       continue
     }
 
     if (id) {
-      seen.add(id)
+      seen.set(id, merged.length)
     }
 
     merged.push(row)
